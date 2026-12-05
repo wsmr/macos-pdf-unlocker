@@ -1,0 +1,19 @@
+# macOS and editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+__MACOSX/
+.idea/
+.vscode/
+*.swp
+
+# Sensitive input/output: never commit bank statements or passwords
+*.[pP][dD][fF]
+Unlocked/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.log
+*.zip
