@@ -5,13 +5,20 @@ set -e
 umask 077
 /usr/bin/osascript <<'APPLESCRIPT'
 use framework "Foundation"
+use framework "AppKit"
 use framework "PDFKit"
 use scripting additions
+
+-- Temporary UI references; cleared when the password dialog closes.
+property maskedField : missing value
+property visibleField : missing value
+property passwordWindow : missing value
+property passwordIsVisible : false
 
 on run
     try
         set chosenFiles to choose file with prompt "Select one or more PDF files (hold Command to select multiple):" of type {"com.adobe.pdf", "pdf"} with multiple selections allowed
-        set passwordText to text returned of (display dialog "Enter the PDF password (used for all selected files):" default answer "" with hidden answer buttons {"Cancel", "Unlock"} default button "Unlock" cancel button "Cancel")
+        set passwordText to my promptForPassword()
     on error errorMessage number errorNumber
         if errorNumber is -128 then return "Cancelled. No files changed."
         error errorMessage number errorNumber
@@ -58,6 +65,120 @@ on run
         display dialog summaryText buttons {"Done"} default button "Done"
     end if
 end run
+
+-- Native AppKit alert with a secure field and a reveal/hide button.
+on promptForPassword()
+    set passwordIsVisible to false
+    set appObject to current application's NSApplication's sharedApplication()
+    appObject's setActivationPolicy:1 -- NSApplicationActivationPolicyAccessory
+    set alertObject to current application's NSAlert's alloc()'s init()
+    alertObject's setAlertStyle:1 -- NSAlertStyleInformational
+    alertObject's setMessageText:"PDF Unlocker"
+    alertObject's setInformativeText:"Enter the PDF password (used for all selected files):"
+    alertObject's addButtonWithTitle:"Unlock"
+    set cancelButton to alertObject's addButtonWithTitle:"Cancel"
+    cancelButton's setKeyEquivalent:(character id 27)
+
+    set accessory to current application's NSView's alloc()'s initWithFrame:{{0, 0}, {360, 32}}
+    set maskedField to current application's NSSecureTextField's alloc()'s initWithFrame:{{0, 4}, {298, 24}}
+    set visibleField to current application's NSTextField's alloc()'s initWithFrame:{{0, 4}, {298, 24}}
+    maskedField's setPlaceholderString:"PDF password"
+    visibleField's setPlaceholderString:"PDF password"
+    visibleField's setHidden:true
+    accessory's addSubview:maskedField
+    accessory's addSubview:visibleField
+
+    set eyeButton to current application's NSButton's alloc()'s initWithFrame:{{304, 1}, {56, 30}}
+    eyeButton's setBezelStyle:1 -- NSBezelStyleRounded
+    eyeButton's setTarget:me
+    eyeButton's setAction:"togglePasswordVisibility:"
+    my updateEyeButton(eyeButton)
+    accessory's addSubview:eyeButton
+    alertObject's setAccessoryView:accessory
+    alertObject's layout()
+    set passwordWindow to alertObject's window()
+    passwordWindow's setInitialFirstResponder:maskedField
+    passwordWindow's makeFirstResponder:maskedField
+    appObject's activateIgnoringOtherApps:true
+
+    try
+        set modalResult to (alertObject's runModal()) as integer
+        if modalResult is not 1000 then error "User cancelled." number -128
+        -- End field editing before reading the final value.
+        passwordWindow's makeFirstResponder:(missing value)
+        if passwordIsVisible then
+            set enteredPassword to (visibleField's stringValue()) as text
+        else
+            set enteredPassword to (maskedField's stringValue()) as text
+        end if
+    on error errorMessage number errorNumber
+        my clearPasswordUI()
+        error errorMessage number errorNumber
+    end try
+    my clearPasswordUI()
+    return enteredPassword
+end promptForPassword
+
+on togglePasswordVisibility:sender
+    -- Commit the current field editor before moving the text to the other field.
+    passwordWindow's makeFirstResponder:(missing value)
+    if passwordIsVisible then
+        maskedField's setStringValue:(visibleField's stringValue())
+        visibleField's setStringValue:""
+        visibleField's setHidden:true
+        maskedField's setHidden:false
+        set passwordIsVisible to false
+        passwordWindow's makeFirstResponder:maskedField
+    else
+        visibleField's setStringValue:(maskedField's stringValue())
+        maskedField's setStringValue:""
+        maskedField's setHidden:true
+        visibleField's setHidden:false
+        set passwordIsVisible to true
+        passwordWindow's makeFirstResponder:visibleField
+    end if
+    my updateEyeButton(sender)
+end togglePasswordVisibility:
+
+on updateEyeButton(theButton)
+    if passwordIsVisible then
+        set symbolName to "eye.slash"
+        set buttonTitle to "Hide"
+        set buttonHelp to "Hide password"
+    else
+        set symbolName to "eye"
+        set buttonTitle to "Show"
+        set buttonHelp to "Show password"
+    end if
+    -- SF Symbols are available on macOS 11+; otherwise use a text button.
+    set eyeImage to missing value
+    try
+        set eyeImage to current application's NSImage's imageWithSystemSymbolName:symbolName accessibilityDescription:buttonHelp
+    end try
+    if eyeImage is missing value then
+        theButton's setImage:(missing value)
+        theButton's setTitle:buttonTitle
+        theButton's setImagePosition:0 -- NSNoImage
+    else
+        theButton's setTitle:""
+        theButton's setImage:eyeImage
+        theButton's setImagePosition:1 -- NSImageOnly
+    end if
+    theButton's setToolTip:buttonHelp
+    try
+        theButton's setAccessibilityLabel:buttonHelp
+    end try
+end updateEyeButton
+
+on clearPasswordUI()
+    -- Clear UI fields and drop references; password is never intentionally saved.
+    if maskedField is not missing value then maskedField's setStringValue:""
+    if visibleField is not missing value then visibleField's setStringValue:""
+    set maskedField to missing value
+    set visibleField to missing value
+    set passwordWindow to missing value
+    set passwordIsVisible to false
+end clearPasswordUI
 
 on unlockOne(inputPath, targetPath, passwordText)
     set inputURL to current application's NSURL's fileURLWithPath:inputPath
